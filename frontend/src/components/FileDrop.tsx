@@ -3,15 +3,18 @@ import { useState } from 'react';
 interface Props {
   multiple?: boolean;
   compact?: boolean;
+  pictures?: boolean;
   onFiles: (files: File[]) => void;
 }
 
-export function FileDrop({ multiple = false, compact = false, onFiles }: Props) {
+export function FileDrop({ multiple = false, compact = false, pictures = false, onFiles }: Props) {
   const [over, setOver] = useState(false);
   const accept = (list: FileList | null) => {
     const files = Array.from(list ?? []);
     if (files.length > 0) onFiles(multiple ? files : files.slice(0, 1));
   };
+
+  const [one, many] = pictures ? ['a picture', 'pictures'] : ['a PDF', 'PDF files'];
 
   return (
     <label
@@ -29,14 +32,14 @@ export function FileDrop({ multiple = false, compact = false, onFiles }: Props) 
     >
       <input
         type="file"
-        accept="application/pdf,.pdf"
+        accept={pictures ? 'image/jpeg,image/png' : 'application/pdf,.pdf'}
         multiple={multiple}
         onChange={(event) => {
           accept(event.target.files);
           event.target.value = '';
         }}
       />
-      <strong>{compact ? 'Add more PDFs' : multiple ? 'Choose PDF files' : 'Choose a PDF'}</strong>
+      <strong>{compact ? `Add more ${many}` : `Choose ${multiple ? many : one}`}</strong>
       <span>or drop {multiple ? 'them' : 'it'} here</span>
     </label>
   );

@@ -104,19 +104,24 @@ def _finish(writer: PdfWriter, suffix: str, notice: str | None = None) -> ToolRe
     return ToolResult(_save(writer), suffix, page_count=len(writer.pages), notice=notice)
 
 
-def _subset(source: Source, indexes: list[int]) -> PdfWriter:
+def _subset(source: Source, indexes: list[int], replace: dict | None = None, hide=lambda text: False) -> PdfWriter:
     """A new document holding only these pages, in this order.
+
+    `replace` swaps a page for another one; `hide` says which bookmark titles
+    and metadata values must not be carried over. Redaction uses both.
 
     Built by copying pages in, never by removing them from a clone: a page that
     was taken out must not still be sitting, recoverable, inside the file.
     """
     writer = PdfWriter()
     for index in indexes:
-        writer.add_page(source.reader.pages[index])
+        writer.add_page((replace or {}).get(index) or source.reader.pages[index])
     _drop_outside_references(writer)
-    _carry_bookmarks(source, writer, indexes)
+    _carry_bookmarks(source, writer, indexes, hide)
     _carry_form(source, writer)
-    finalise(writer, info=source.info, xmp=source.xmp)
+    info = {key: value for key, value in source.info.items() if not hide(value)}
+    # A redacted file gets no XMP: it can hold anything, in any structure.
+    finalise(writer, info=info, xmp=None if replace else source.xmp)
     return writer
 
 
@@ -151,6 +156,26 @@ def _drop_outside_references(writer: PdfWriter) -> None:
         page[NameObject("/Annots")] = survivors
 
 
+def _outline(source: Source) -> list[dict]:
+    """Every bookmark with its nesting level, for the bookmark editor."""
+    found: list[dict] = []
+
+    def walk(items, level: int) -> None:
+        for item in items:
+            if isinstance(item, list):
+                walk(item, level + 1)
+                continue
+            index = source.reader.get_destination_page_number(item)
+            if index is not None and index >= 0:
+                found.append({"title": str(item.title or ""), "page": index + 1, "level": min(level, 5)})
+
+    try:
+        walk(source.reader.outline, 0)
+    except Exception:  # noqa: BLE001 -- broken outlines are common and not fatal
+        logger.warning("Unreadable bookmarks ignored")
+    return found
+
+
 def _bookmark_pages(source: Source) -> list[tuple[str, int]]:
     """Top-level bookmarks as (title, page index), in page order."""
     found: list[tuple[str, int]] = []
@@ -166,12 +191,12 @@ def _bookmark_pages(source: Source) -> list[tuple[str, int]]:
     return sorted(found, key=lambda entry: entry[1])
 
 
-def _carry_bookmarks(source: Source, writer: PdfWriter, indexes: list[int]) -> None:
+def _carry_bookmarks(source: Source, writer: PdfWriter, indexes: list[int], hide) -> None:
     where: dict[int, int] = {}
     for position, index in enumerate(indexes):
         where.setdefault(index, position)
     for title, index in _bookmark_pages(source):
-        if index in where:
+        if index in where and not hide(title):
             writer.add_outline_item(title, where[index])
 
 
@@ -284,6 +309,8 @@ def inspect(data: bytes, name: str) -> dict:
         # which any rewrite invalidates.
         "digitally_signed": bool(int(form.get("/SigFlags", 0)) & 1),
         "bookmarks": len(_bookmark_pages(source)),
+        "outline": _outline(source),
+        "fields": form_fields(source),
         "metadata": {
             "title": source.info.get("/Title", ""),
             "author": source.info.get("/Author", ""),
@@ -295,6 +322,85 @@ def inspect(data: bytes, name: str) -> dict:
             "modified": pdf_date_to_iso(source.info.get("/ModDate")),
         },
     }
+
+
+def _field_name(widget) -> str:
+    names: list[str] = []
+    node = widget
+    while node is not None:
+        if "/T" in node:
+            names.insert(0, str(node["/T"]))
+        parent = node.get("/Parent")
+        node = parent.get_object() if parent is not None else None
+    return ".".join(names)
+
+
+def _on_state(widget) -> str | None:
+    """The name a checkbox or radio button takes when it is ticked."""
+    appearances = widget.get("/AP")
+    normal = appearances.get_object().get("/N") if appearances is not None else None
+    normal = normal.get_object() if normal is not None else None
+    if isinstance(normal, DictionaryObject) and not isinstance(normal, StreamObject):
+        return next((str(key) for key in normal if key != "/Off"), None)
+    return None
+
+
+def _widget_kind(widget) -> str | None:
+    kind, flags = _inherited(widget, "/FT"), int(_inherited(widget, "/Ff") or 0)
+    if kind == "/Tx":
+        return "text"
+    if kind == "/Ch":
+        return "choice"
+    if kind == "/Btn" and not flags & (1 << 16):
+        return "radio" if flags & (1 << 15) else "checkbox"
+    return None
+
+
+def _choices(widget) -> list[tuple[str, str]]:
+    """(stored value, shown text) for a list field."""
+    result = []
+    for option in _inherited(widget, "/Opt") or []:
+        option = option.get_object()
+        pair = (option[0], option[1]) if isinstance(option, ArrayObject) and len(option) > 1 else (option, option)
+        result.append((str(pair[0]), str(pair[1])))
+    return result
+
+
+def form_fields(source: Source) -> list[dict]:
+    """The fillable fields, placed in points from the top left as displayed."""
+    if source.reader.trailer["/Root"].get("/AcroForm") is None:
+        return []
+    found: list[dict] = []
+    for number, page in enumerate(source.reader.pages, start=1):
+        _, height = _shown_size(page)
+        for reference in page.get("/Annots", ArrayObject()).get_object():
+            widget = reference.get_object()
+            if not isinstance(widget, DictionaryObject) or widget.get("/Subtype") != "/Widget":
+                continue
+            kind, name = _widget_kind(widget), _field_name(widget)
+            flags = int(_inherited(widget, "/Ff") or 0)
+            if not kind or not name or flags & 1 or int(widget.get("/F", 0)) & (2 | 32):
+                continue
+            rect = [float(v) for v in widget["/Rect"]]
+            (x0, y0), (x1, y1) = (_to_shown(page, *point) for point in (rect[:2], rect[2:]))
+            value = _inherited(widget, "/V")
+            found.append(
+                {
+                    "name": name,
+                    "type": kind,
+                    "page": number,
+                    "x": min(x0, x1),
+                    "y": height - max(y0, y1),
+                    "w": abs(x1 - x0),
+                    "h": abs(y1 - y0),
+                    "value": "" if value is None or value == "/Off" else str(value),
+                    "on": (_on_state(widget) or "/Yes") if kind in ("checkbox", "radio") else None,
+                    "options": [{"value": v, "label": t} for v, t in _choices(widget)] if kind == "choice" else [],
+                    "multiline": kind == "text" and bool(flags & (1 << 12)),
+                    "max_length": int(_inherited(widget, "/MaxLen") or 0) or None,
+                }
+            )
+    return found
 
 
 def merge(sources: list[Source], *, title: str = "", bookmarks: bool = True) -> ToolResult:
@@ -470,6 +576,13 @@ def _to_page(page) -> tuple[float, float, float, float, float, float]:
     }[_rotation(page)]
 
 
+def _to_shown(page, x: float, y: float) -> tuple[float, float]:
+    """The inverse of _to_page. The matrix is a pure rotation, so its inverse
+    is its transpose."""
+    a, b, c, d, e, f = _to_page(page)
+    return a * (x - e) + b * (y - f), c * (x - e) + d * (y - f)
+
+
 def _set_visible(page, shown: tuple[float, float, float, float], *, media: bool = False) -> None:
     a, b, c, d, e, f = _to_page(page)
     x0, y0, x1, y1 = shown
@@ -530,8 +643,10 @@ def add_text(
     margin: float = 28,
     pages: str = "",
     start: int = 1,
+    labels: list[str] | None = None,
 ) -> ToolResult:
-    """Page numbers, headers and footers.
+    """Page numbers, headers and footers. `labels` replaces the plain number
+    with a given text for each page.
 
     `lines` maps a position to text, where {page}, {pages} and {date} are filled
     in. Numbering counts the chosen pages, so skipping a cover starts at 1 on
@@ -549,7 +664,11 @@ def add_text(
     today = datetime.now().strftime("%m/%d/%Y")
     last = start + len(indexes) - 1
 
+    for label in labels or []:
+        _check_text(label)
     for number, index in enumerate(indexes, start=start):
+        if labels:
+            number = labels[number - start]
 
         def draw(pdf, width, height, number=number):
             pdf.setFont(FONT, font_size)
@@ -759,7 +878,8 @@ def _fill_missing_appearances(writer: PdfWriter) -> None:
     form = writer._root_object.get("/AcroForm")
     if form is None:
         return
-    stale = bool(form.get_object().get("/NeedAppearances", False))
+    # pypdf's BooleanObject is truthy even when it holds False.
+    stale = getattr(form.get_object().get("/NeedAppearances"), "value", False)
     for page in writer.pages:
         values = {}
         for reference in page.get("/Annots", ArrayObject()).get_object():
@@ -873,7 +993,7 @@ def _shrink_image(stream: StreamObject, longest: int, quality: int) -> None:
     Only plain 8-bit grey and RGB images are touched. Masks, palettes, CMYK and
     1-bit scans would change appearance, or grow, as JPEG.
     """
-    if stream.get("/ImageMask") or "/Decode" in stream or int(stream.get("/BitsPerComponent", 8)) != 8:
+    if getattr(stream.get("/ImageMask"), "value", False) or "/Decode" in stream or int(stream.get("/BitsPerComponent", 8)) != 8:
         return
     if isinstance(stream.get("/Mask"), ArrayObject):
         return

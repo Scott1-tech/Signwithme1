@@ -1,14 +1,17 @@
 import { useEffect, useState, type FormEvent, type ReactNode } from 'react';
 import { Link, Navigate, useNavigate, useParams } from 'react-router-dom';
 import { toolsApi, type PdfInfo, type ToolOutput } from '../api/tools';
+import { BookmarkEditor, type BookmarkRow } from '../components/BookmarkEditor';
+import { EditorTools, type EditorKind } from '../components/EditorTools';
 import { FileDrop } from '../components/FileDrop';
+import type { EditorItem } from '../components/PageEditor';
 import { PageOrganizer, type PlacedPage } from '../components/PageOrganizer';
 import { PagePicker } from '../components/PagePicker';
 import { PageThumb } from '../components/PageThumb';
 import { PdfViewer } from '../components/PdfViewer';
 import { usePdfDocument } from '../hooks/usePdfDocument';
 import { usePdfViewer } from '../hooks/usePdfViewer';
-import { TOOLS, formatSize, handoff, type ToolInfo } from '../tools/catalog';
+import { TOOLS, dataUrlToBlob, formatSize, handoff, type ToolInfo } from '../tools/catalog';
 import { ToolIcon } from './PdfTools';
 
 type Values = Record<string, string | number | boolean>;
@@ -26,6 +29,10 @@ const DEFAULTS: Record<string, Values> = {
   unlock: { password: '' },
   compress: { level: 'balanced' },
   metadata: { title: '', author: '', subject: '', keywords: '' },
+  'fill-sign': { lock: true },
+  bates: { prefix: '', suffix: '', start: 1, digits: 6, position: 'bottom-right', font_size: 10 },
+  'pdf-to-images': { mode: 'pages', format: 'jpg', dpi: 150, pages: '' },
+  'images-to-pdf': { size: 'letter', margin: 0, title: '' },
   extract: { pages: '' },
   delete: { pages: '' },
 };
@@ -40,7 +47,10 @@ const POSITIONS = [
 ];
 
 /** Tools that show every page to choose from. */
-const PICKERS = new Set(['extract', 'delete', 'rotate']);
+const PICKERS = new Set(['extract', 'delete', 'rotate', 'pdf-to-images']);
+const EDITORS = new Set(['fill-sign', 'edit', 'create-form', 'redact']);
+/** Tools that take a list of files, and how many they need. */
+const SEVERAL: Record<string, number> = { merge: 2, bates: 1, 'images-to-pdf': 1 };
 const EDGES = ['top', 'right', 'bottom', 'left'] as const;
 
 export function PdfTool() {
@@ -56,15 +66,20 @@ function Workspace({ tool }: { tool: ToolInfo }) {
   const [info, setInfo] = useState<PdfInfo | null>(null);
   const [values, setValues] = useState<Values>(DEFAULTS[tool.id] ?? {});
   const [placed, setPlaced] = useState<PlacedPage[]>([]);
+  const [items, setItems] = useState<EditorItem[]>([]);
+  const [answers, setAnswers] = useState<Record<string, string>>({});
+  const [bookmarks, setBookmarks] = useState<BookmarkRow[]>([]);
   const [image, setImage] = useState<File | null>(null);
   const [result, setResult] = useState<ToolOutput | null>(null);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
-  const isMerge = tool.id === 'merge';
-  const file = isMerge ? null : (files[0] ?? null);
+  const isEditor = EDITORS.has(tool.id);
+  const several = tool.id in SEVERAL;
+  const pictures = tool.id === 'images-to-pdf';
+  const file = several ? null : (files[0] ?? null);
   const total = info?.page_count ?? 0;
-  const drawsPages = PICKERS.has(tool.id) || tool.id === 'organize' || tool.id === 'crop';
+  const drawsPages = PICKERS.has(tool.id) || tool.id === 'organize' || tool.id === 'crop' || isEditor;
   const doc = usePdfDocument(drawsPages && info && !info.encrypted ? file : null);
 
   useEffect(() => {
@@ -75,6 +90,8 @@ function Workspace({ tool }: { tool: ToolInfo }) {
   // Look at the file as soon as it is chosen, so the options can fit it.
   useEffect(() => {
     setInfo(null);
+    setItems([]);
+    setAnswers({});
     if (!file) return;
     let cancelled = false;
     toolsApi
@@ -85,6 +102,7 @@ function Workspace({ tool }: { tool: ToolInfo }) {
         setPlaced(
           Array.from({ length: found.page_count ?? 0 }, (_, i) => ({ key: `p${i + 1}`, page: i + 1, rotate: 0 })),
         );
+        setBookmarks((found.outline ?? []).map((row, i) => ({ ...row, key: `old-${i}` })));
         if (tool.id === 'metadata' && found.metadata) {
           const { title, author, subject, keywords } = found.metadata;
           setValues({ title, author, subject, keywords });
@@ -101,14 +119,14 @@ function Workspace({ tool }: { tool: ToolInfo }) {
   }, [file, tool.id]);
 
   // A finished file no longer matches once anything behind it changes.
-  useEffect(() => setResult(null), [files, values, placed, image]);
+  useEffect(() => setResult(null), [files, values, placed, image, items, answers, bookmarks]);
 
   const set = (name: string, value: string | number | boolean) =>
     setValues((current) => ({ ...current, [name]: value }));
 
   const addFiles = (added: File[]) => {
     setError(null);
-    setFiles((current) => (isMerge ? [...current, ...added] : added));
+    setFiles((current) => (several ? [...current, ...added] : added));
   };
 
   const submit = async (event: FormEvent) => {
@@ -117,7 +135,10 @@ function Workspace({ tool }: { tool: ToolInfo }) {
     setError(null);
     try {
       const useImage = tool.id === 'watermark' && values.kind === 'image';
-      setResult(await toolsApi.run(tool.id, files, toOptions(tool.id, values, placed), useImage ? image : null));
+      const { options, images } = isEditor
+        ? editorOptions(tool.id, values, items, answers)
+        : { options: tool.id === 'bookmarks' ? { entries: bookmarks.map(({ title, page, level }) => ({ title, page, level })) } : toOptions(tool.id, values, placed), images: [] };
+      setResult(await toolsApi.run(tool.id, files, options, useImage ? image : null, images));
     } catch (cause) {
       setError(cause instanceof Error ? cause.message : 'Something went wrong');
     } finally {
@@ -126,7 +147,8 @@ function Workspace({ tool }: { tool: ToolInfo }) {
   };
 
   const locked = info?.encrypted === true && tool.id !== 'unlock';
-  const ready = isMerge ? files.length > 1 : Boolean(info) && !locked;
+  const hasWork = !isEditor || items.length > 0 || Object.keys(answers).length > 0;
+  const ready = several ? files.length >= SEVERAL[tool.id] : Boolean(info) && !locked && hasWork;
 
   return (
     <section className="page">
@@ -144,11 +166,11 @@ function Workspace({ tool }: { tool: ToolInfo }) {
       {error && <p className="alert alert--error" role="alert">{error}</p>}
 
       {files.length === 0 ? (
-        <FileDrop multiple={isMerge} onFiles={addFiles} />
+        <FileDrop multiple={several} pictures={pictures} onFiles={addFiles} />
       ) : (
         <form onSubmit={submit}>
-          {isMerge ? (
-            <MergeList files={files} onChange={setFiles} onAdd={addFiles} />
+          {several ? (
+            <MergeList files={files} pictures={pictures} onChange={setFiles} onAdd={addFiles} />
           ) : (
             <div className="file-row">
               <strong>{files[0].name}</strong>
@@ -162,7 +184,7 @@ function Workspace({ tool }: { tool: ToolInfo }) {
             </div>
           )}
 
-          {!isMerge && !info && <p className="hint">Reading the file…</p>}
+          {!several && !info && <p className="hint">Reading the file…</p>}
           {locked && (
             <p className="alert alert--warn">
               This file has a password. <UnlockLink file={files[0]} /> it first, then come back.
@@ -178,18 +200,44 @@ function Workspace({ tool }: { tool: ToolInfo }) {
             <p className="alert alert--warn">This file has no password, so there is nothing to unlock.</p>
           )}
 
-          {(isMerge || (info && !locked)) && (
+          {(several || (info && !locked)) && (
             <div className="card tool-options">
               <Options tool={tool} values={values} set={set} info={info} image={image} setImage={setImage} />
+              {tool.id === 'bookmarks' && <BookmarkEditor rows={bookmarks} total={total} onChange={setBookmarks} />}
               {tool.id === 'crop' && doc && <CropPreview doc={doc} values={values} />}
               <button type="submit" className="button button--primary" disabled={busy || !ready}>
                 {busy ? 'Working…' : tool.action}
               </button>
-              {isMerge && files.length < 2 && <span className="hint"> Add at least one more PDF.</span>}
+              {tool.id === 'merge' && files.length < 2 && <span className="hint"> Add at least one more PDF.</span>}
             </div>
           )}
 
           {result && <Result output={result} />}
+
+          {isEditor && file && info && !locked && (
+            // Hidden, not removed, behind a result: going back must not lose work.
+            <div hidden={Boolean(result)}>
+              {doc ? (
+                <EditorTools
+                  tool={tool.id as EditorKind}
+                  file={file}
+                  doc={doc}
+                  fields={info.fields ?? []}
+                  items={items}
+                  onItems={setItems}
+                  answers={answers}
+                  onAnswers={setAnswers}
+                />
+              ) : (
+                <p className="hint">Opening the pages…</p>
+              )}
+            </div>
+          )}
+          {isEditor && result && (
+            <button type="button" className="button" onClick={() => setResult(null)}>
+              Back to editing
+            </button>
+          )}
 
           {!result && PICKERS.has(tool.id) && total > 0 && (
             <PagePicker
@@ -210,10 +258,43 @@ function Workspace({ tool }: { tool: ToolInfo }) {
   );
 }
 
+/** Turn what is on the pages into the request: positions are already in points. */
+function editorOptions(tool: string, values: Values, items: EditorItem[], answers: Record<string, string>) {
+  const place = ({ page, x, y, w, h }: EditorItem) => ({ page, x, y, w, h });
+  if (tool === 'redact') return { options: { boxes: items.map(place) }, images: [] };
+  if (tool === 'create-form') {
+    const fields = items.map((item) => ({
+      ...place(item),
+      kind: item.kind.replace('field-', ''),
+      name: item.name ?? '',
+      options: item.kind === 'field-dropdown' ? (item.options ?? '').split('\n').filter((line) => line.trim()) : [],
+      required: Boolean(item.required),
+    }));
+    return { options: { fields }, images: [] };
+  }
+  // The same signature placed five times is sent once.
+  const sources = [...new Set(items.flatMap((item) => (item.src ? [item.src] : [])))];
+  const list = items
+    .filter((item) => item.kind !== 'text' || item.text?.trim())
+    .map((item) => ({
+      ...place(item),
+      kind: item.kind,
+      text: item.text ?? '',
+      size: item.size ?? 12,
+      color: item.color ?? '#111827',
+      bold: Boolean(item.bold),
+      image: item.src ? sources.indexOf(item.src) : 0,
+    }));
+  const options = tool === 'fill-sign' ? { items: list, values: answers, lock: values.lock } : { items: list };
+  return { options, images: sources.map(dataUrlToBlob) };
+}
+
 function toOptions(tool: string, values: Values, placed: PlacedPage[]): Record<string, unknown> {
   switch (tool) {
     case 'organize':
       return { pages: placed.map(({ page, rotate }) => ({ page, rotate })) };
+    case 'images-to-pdf':
+      return { ...values, margin: Number(values.margin) * 72 };
     case 'crop':
       return {
         pages: values.pages,
@@ -297,6 +378,65 @@ function Options({ tool, values, set, info, image, setImage }: OptionProps) {
           {text('title', 'Title of the new document (optional)')}
           {check('bookmarks', 'Add a bookmark for each file')}
         </>
+      );
+    case 'fill-sign':
+      return (
+        <>
+          {check('lock', 'Make my answers permanent, so nobody can change them')}
+          <p className="hint">
+            This adds a drawing of your signature. For a contract that needs review and an audit record, use Upload contract.
+          </p>
+        </>
+      );
+    case 'edit':
+      return <p className="hint">Add to the page below. The text already in the document is not changed.</p>;
+    case 'create-form':
+      return <p className="hint">Place fields on the page below, then save. The result can be filled in here or in any PDF reader.</p>;
+    case 'redact':
+      return (
+        <p className="alert alert--warn">
+          Redacting cannot be undone in the new file. Redacted pages become pictures, so their other text can no longer
+          be selected or searched. Check every page before you share it.
+        </p>
+      );
+    case 'bookmarks':
+      return <p className="hint">Bookmarks show in the side panel of a PDF reader. Use ⇥ to put one under another.</p>;
+    case 'bates':
+      return (
+        <>
+          <div className="field-row">
+            {text('prefix', 'Prefix', { placeholder: 'PTG-' })}
+            {text('suffix', 'Suffix')}
+            {number('start', 'Start at', 0, 999999999)}
+            {number('digits', 'Digits', 1, 12)}
+          </div>
+          <div className="field-row">
+            {select('position', 'Position', POSITIONS)}
+            {number('font_size', 'Text size', 6, 48)}
+          </div>
+          <p className="hint">
+            First number: {String(values.prefix)}{String(values.start).padStart(Number(values.digits) || 1, '0')}{String(values.suffix)}. Numbering
+            carries on from one file to the next.
+          </p>
+        </>
+      );
+    case 'pdf-to-images':
+      return (
+        <div className="field-row">
+          {select('mode', 'Save', [['pages', 'Whole pages'], ['embedded', 'Only the pictures inside']])}
+          {values.mode === 'pages' && select('format', 'As', [['jpg', 'JPG'], ['png', 'PNG']])}
+          {values.mode === 'pages' &&
+            select('dpi', 'Quality', [['72', 'For screens'], ['150', 'Good'], ['300', 'For printing']])}
+          {text('pages', 'Pages', { placeholder: 'All pages', hint: 'Type pages, or click them below.' })}
+        </div>
+      );
+    case 'images-to-pdf':
+      return (
+        <div className="field-row">
+          {select('size', 'Page size', [['letter', 'US Letter'], ['a4', 'A4'], ['fit', 'Same as picture']])}
+          {number('margin', 'Margin (inches)', 0, 2, 0.25)}
+          {text('title', 'Title (optional)')}
+        </div>
       );
     case 'organize':
       return <p className="hint">Drag pages into the order you want, or use the buttons under each page.</p>;
@@ -479,7 +619,7 @@ function UnlockLink({ file }: { file: File }) {
   );
 }
 
-function MergeList({ files, onChange, onAdd }: { files: File[]; onChange: (files: File[]) => void; onAdd: (files: File[]) => void }) {
+function MergeList({ files, pictures, onChange, onAdd }: { files: File[]; pictures: boolean; onChange: (files: File[]) => void; onAdd: (files: File[]) => void }) {
   const move = (from: number, to: number) => {
     const next = [...files];
     next.splice(to, 0, ...next.splice(from, 1));
@@ -498,7 +638,7 @@ function MergeList({ files, onChange, onAdd }: { files: File[]; onChange: (files
           </li>
         ))}
       </ol>
-      <FileDrop multiple compact onFiles={onAdd} />
+      <FileDrop multiple compact pictures={pictures} onFiles={onAdd} />
     </div>
   );
 }
@@ -532,6 +672,7 @@ function CropPreview({ doc, values }: { doc: NonNullable<ReturnType<typeof usePd
 function Result({ output }: { output: ToolOutput }) {
   const navigate = useNavigate();
   const isPdf = output.blob.type === 'application/pdf';
+  const isPicture = output.blob.type.startsWith('image/');
   const isLocked = output.filename.endsWith('-protected.pdf');
   const [url, setUrl] = useState<string>();
   useEffect(() => {
@@ -549,7 +690,7 @@ function Result({ output }: { output: ToolOutput }) {
         <div>
           <strong>{output.filename}</strong>
           <p className="hint">
-            {isPdf ? `${output.pageCount} page${output.pageCount === 1 ? '' : 's'}` : `${output.pageCount} files in a ZIP`}
+            {isPicture ? '1 picture' : isPdf ? `${output.pageCount} page${output.pageCount === 1 ? '' : 's'}` : `${output.pageCount} files in a ZIP`}
             {' · '}
             {formatSize(output.blob.size)}
             {compressed && saved > 0 && ` · ${saved}% smaller (was ${formatSize(output.originalSize)})`}
@@ -569,7 +710,7 @@ function Result({ output }: { output: ToolOutput }) {
             }}
           >
             <option value="">Use in another tool…</option>
-            {TOOLS.filter((entry) => entry.id !== 'unlock').map((entry) => (
+            {TOOLS.filter((entry) => !['unlock', 'images-to-pdf'].includes(entry.id)).map((entry) => (
               <option key={entry.id} value={entry.id}>
                 {entry.name}
               </option>
@@ -578,6 +719,7 @@ function Result({ output }: { output: ToolOutput }) {
         )}
       </div>
       {output.notice && <p className="alert alert--warn">{output.notice}</p>}
+      {isPicture && url && <img className="result__picture" src={url} alt="The page as a picture" />}
       {isPdf && !isLocked && <Preview blob={output.blob} />}
     </div>
   );

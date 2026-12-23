@@ -74,7 +74,7 @@ npm run dev
 ### Tests
 
 ```bash
-cd backend && python -m pytest -q      # 158 tests
+cd backend && python -m pytest -q      # 194 tests
 cd frontend && npm run typecheck && npm run build
 ```
 
@@ -102,15 +102,26 @@ on every push.
 
 ## PDF tools
 
-**PDF tools** in the top menu (any signed-in user): merge, organize, extract,
-split, delete, rotate, crop, page numbers, header and footer, watermark,
-protect, unlock, flatten, compress and document details.
+**PDF tools** in the top menu (any signed-in user), 23 tools:
+
+* **Fill, sign and edit:** fill and sign, add text and pictures, create a form,
+  redact
+* **Pages:** merge, organize, extract, split, delete, rotate, crop
+* **Add to pages:** page numbers, header and footer, Bates numbers, watermark
+* **Security:** protect, unlock, flatten
+* **File:** PDF to pictures, pictures to PDF, bookmarks, compress, document
+  details
 
 * Files are processed in memory and returned; nothing is stored, and saved
   contracts are never touched. The audit log records which tool ran, not file
   names or options.
 * Extracting or deleting pages builds a new file, so removed pages are really
   gone. Cropping only hides margins.
+* Redaction rebuilds each marked page as a picture and never copies the original
+  page into the new file. The same words are also removed from the title, other
+  properties and bookmarks, and other pages that still show them are reported.
+* Fill and sign places a drawn signature. It is not a certificate signature and
+  is separate from the reviewed contract flow, which has its own audit trail.
 * Unlock needs the password; it does not break protection.
 * Metadata (`pdf_metadata.py`): the original title, author, creator and
   creation date are kept, both copies inside the file are kept in step, and the
