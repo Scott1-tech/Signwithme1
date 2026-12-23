@@ -24,6 +24,7 @@ SIGNATURE_REMOVED = "signature_removed"
 DATE_ADDED = "date_added"
 CONTRACT_FINALIZED = "contract_finalized"
 FINAL_DOWNLOADED = "final_downloaded"
+PDF_TOOL_USED = "pdf_tool_used"
 
 
 def log(

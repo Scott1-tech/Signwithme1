@@ -7,7 +7,7 @@ from fastapi import FastAPI, Request
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 
-from app.api import auth, contracts, dates, download, review, signatures, templates
+from app.api import auth, contracts, dates, download, review, signatures, templates, tools
 from app.config import settings
 from app.core.exceptions import AppError
 
@@ -25,7 +25,7 @@ app.add_middleware(
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
-    expose_headers=["X-Content-SHA256"],
+    expose_headers=["X-Content-SHA256", "Content-Disposition", "X-Page-Count", "X-Original-Size", "X-Notice"],
 )
 
 
@@ -54,5 +54,5 @@ def ready() -> dict:
     return {"status": "ready"}
 
 
-for module in (auth, templates, contracts, review, signatures, dates, download):
+for module in (auth, templates, contracts, review, signatures, dates, download, tools):
     app.include_router(module.router)

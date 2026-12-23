@@ -5,6 +5,8 @@ import { ContractUpload } from './pages/ContractUpload';
 import { Dashboard } from './pages/Dashboard';
 import { FinalContract } from './pages/FinalContract';
 import { Login } from './pages/Login';
+import { PdfTool } from './pages/PdfTool';
+import { PdfTools } from './pages/PdfTools';
 import { ReviewPage } from './pages/ReviewPage';
 import { ReviewQueue } from './pages/ReviewQueue';
 import { SignaturePage } from './pages/SignaturePage';
@@ -34,6 +36,8 @@ export default function App() {
         <Route path="contracts/:contractId/review" element={<ReviewPage />} />
         <Route path="contracts/:contractId/sign" element={<SignaturePage />} />
         <Route path="contracts/:contractId/final" element={<FinalContract />} />
+        <Route path="tools" element={<PdfTools />} />
+        <Route path="tools/:toolId" element={<PdfTool />} />
         <Route
           path="review"
           element={
