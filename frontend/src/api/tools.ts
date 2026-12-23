@@ -1,5 +1,21 @@
 import { ApiError, api, tokenStore } from './client';
 
+export interface FormField {
+  name: string;
+  type: 'text' | 'choice' | 'checkbox' | 'radio';
+  page: number;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  value: string;
+  /** The value this box takes when ticked. */
+  on: string | null;
+  options: { value: string; label: string }[];
+  multiline: boolean;
+  max_length: number | null;
+}
+
 export interface PdfInfo {
   encrypted: boolean;
   page_count: number | null;
@@ -7,6 +23,8 @@ export interface PdfInfo {
   has_form?: boolean;
   digitally_signed?: boolean;
   bookmarks?: number;
+  outline?: { title: string; page: number; level: number }[];
+  fields?: FormField[];
   metadata?: {
     title: string;
     author: string;
@@ -34,17 +52,26 @@ export const toolsApi = {
     return api.upload<PdfInfo>('/api/tools/inspect', form);
   },
 
+  find: (file: File, text: string) => {
+    const form = new FormData();
+    form.append('file', file);
+    form.append('text', text);
+    return api.upload<{ matches: { page: number; x: number; y: number; w: number; h: number }[] }>('/api/tools/find', form);
+  },
+
   /** Tools answer with the finished file itself, so this bypasses the JSON client. */
   run: async (
     tool: string,
     files: File[],
     options: Record<string, unknown>,
     image?: File | null,
+    images: Blob[] = [],
   ): Promise<ToolOutput> => {
     const form = new FormData();
     files.forEach((file) => form.append('files', file));
     form.append('options', JSON.stringify(options));
     if (image) form.append('image', image);
+    images.forEach((picture, index) => form.append('images', picture, `picture-${index}.png`));
 
     const token = tokenStore.get();
     const response = await fetch(`/api/tools/${tool}`, {

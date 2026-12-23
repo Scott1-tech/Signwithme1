@@ -21,7 +21,7 @@ from app.core.database import get_db
 from app.core.exceptions import NotFoundError, ValidationError
 from app.core.security import client_ip, get_current_user
 from app.models.user import User
-from app.services import audit, pdf_tools
+from app.services import audit, pdf_edit, pdf_images, pdf_tools
 
 router = APIRouter(prefix="/api/tools", tags=["tools"])
 
@@ -114,6 +114,84 @@ class MetadataOptions(Options):
     keywords: str = Field("", max_length=1000)
 
 
+class Placed(Options):
+    """A rectangle in points, from the top left of the page as displayed."""
+
+    page: int = Field(ge=1)
+    x: float = Field(ge=-1000, le=20_000)
+    y: float = Field(ge=-1000, le=20_000)
+    w: float = Field(gt=0, le=20_000)
+    h: float = Field(gt=0, le=20_000)
+
+
+class ItemIn(Placed):
+    kind: Literal["text", "image", "check", "cross", "box", "highlight"]
+    text: str = Field("", max_length=5000)
+    size: float = Field(12, ge=4, le=200)
+    color: str = "#111827"
+    bold: bool = False
+    image: int = Field(0, ge=0)
+
+
+class ItemsOptions(Options):
+    items: list[ItemIn] = Field(default_factory=list, max_length=1000)
+
+
+class FillOptions(ItemsOptions):
+    values: dict[str, str] = Field(default_factory=dict, max_length=3000)
+    lock: bool = True
+
+
+class FieldIn(Placed):
+    kind: Literal["text", "multiline", "checkbox", "dropdown"]
+    name: str = Field("", max_length=100)
+    options: list[str] = Field(default_factory=list, max_length=200)
+    required: bool = False
+
+
+class FormOptions(Options):
+    fields: list[FieldIn] = Field(default_factory=list, max_length=1000)
+
+
+class RedactOptions(Options):
+    boxes: list[Placed] = Field(default_factory=list, max_length=3000)
+
+
+class BatesOptions(Options):
+    prefix: str = Field("", max_length=40)
+    suffix: str = Field("", max_length=40)
+    start: int = Field(1, ge=0, le=999_999_999)
+    digits: int = Field(6, ge=1, le=12)
+    position: str = "bottom-right"
+    font_size: float = Field(10, ge=6, le=48)
+
+
+class BookmarkIn(Options):
+    title: str = Field(max_length=300)
+    page: int
+    level: int = Field(0, ge=0, le=5)
+
+
+class BookmarkOptions(Options):
+    entries: list[BookmarkIn] = Field(default_factory=list, max_length=2000)
+
+
+class ToImagesOptions(Pages):
+    mode: Literal["pages", "embedded"] = "pages"
+    format: Literal["jpg", "png"] = "jpg"
+    dpi: Literal[72, 150, 300] = 150
+
+
+class FromImagesOptions(Options):
+    size: Literal["letter", "a4", "fit"] = "letter"
+    margin: float = Field(0, ge=0, le=144)
+    title: str = Field("", max_length=300)
+
+
+def _items(items: list[ItemIn]) -> list[pdf_edit.Item]:
+    return [pdf_edit.Item(**item.model_dump()) for item in items]
+
+
 def _page_numbers(source, o: PageNumberOptions):
     return pdf_tools.add_text(
         source,
@@ -144,11 +222,26 @@ SINGLE = {
     "protect": (ProtectOptions, lambda s, o: pdf_tools.protect(s, **o.model_dump())),
     "flatten": (Options, lambda s, o: pdf_tools.flatten(s)),
     "compress": (CompressOptions, lambda s, o: pdf_tools.compress(s, o.level)),
+    "create-form": (
+        FormOptions,
+        lambda s, o: pdf_edit.create_fields(s, [pdf_edit.NewField(**f.model_dump()) for f in o.fields]),
+    ),
+    "redact": (RedactOptions, lambda s, o: pdf_edit.redact(s, [pdf_edit.Box(**b.model_dump()) for b in o.boxes])),
+    "bookmarks": (
+        BookmarkOptions,
+        lambda s, o: pdf_edit.set_bookmarks(s, [(e.title, e.page, e.level) for e in o.entries]),
+    ),
+    "pdf-to-images": (ToImagesOptions, lambda s, o: pdf_images.to_images(s, **o.model_dump())),
     "metadata": (MetadataOptions, lambda s, o: pdf_tools.edit_metadata(s, o.model_dump())),
 }
 
 
-def _read(files: list[UploadFile]) -> list[tuple[str, bytes]]:
+SPECIAL = ("merge", "watermark", "unlock", "bates", "fill-sign", "edit", "images-to-pdf")
+SEVERAL = ("merge", "bates", "images-to-pdf")
+EXTENSIONS = {pdf_tools.PDF_TYPE: "pdf", pdf_tools.ZIP_TYPE: "zip", "image/png": "png", "image/jpeg": "jpg"}
+
+
+def _read(files: list[UploadFile], *, pdf: bool = True) -> list[tuple[str, bytes]]:
     if len(files) > MAX_FILES:
         raise ValidationError(f"Add at most {MAX_FILES} files")
     result = []
@@ -160,7 +253,7 @@ def _read(files: list[UploadFile]) -> list[tuple[str, bytes]]:
             raise ValidationError(f"Files exceed the {settings.max_upload_bytes // (1024 * 1024)}MB limit")
         name = pdf_tools.safe_name((file.filename or "document").rsplit(".", 1)[0])
         # Some producers put a few bytes before the header; readers allow it.
-        if PDF_MAGIC not in data[:1024]:
+        if pdf and PDF_MAGIC not in data[:1024]:
             raise ValidationError(f"{name} is not a valid PDF")
         result.append((name, data))
     return result
@@ -186,6 +279,18 @@ def inspect_pdf(file: UploadFile = File(...), user: User = Depends(get_current_u
     return pdf_tools.inspect(data, name)
 
 
+@router.post("/find")
+def find_text(
+    file: UploadFile = File(...),
+    text: str = Form(..., max_length=200),
+    match_case: bool = Form(False),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """Where a text appears, so it can be marked for redaction."""
+    [(name, data)] = _read([file])
+    return {"matches": pdf_images.find_text(pdf_tools.open_pdf(data, name), text, match_case=match_case)}
+
+
 @router.post("/{tool}")
 def run_tool(
     tool: str,
@@ -193,13 +298,14 @@ def run_tool(
     files: list[UploadFile] = File(...),
     options: str = Form("{}"),
     image: UploadFile | None = File(None),
+    images: list[UploadFile] = File([]),
     db: Session = Depends(get_db),
     user: User = Depends(get_current_user),
 ) -> Response:
-    if tool not in SINGLE and tool not in ("merge", "watermark", "unlock"):
+    if tool not in SINGLE and tool not in SPECIAL:
         raise NotFoundError(f"There is no tool called {tool}")
-    uploads = _read(files)
-    if tool != "merge" and len(uploads) != 1:
+    uploads = _read(files, pdf=tool != "images-to-pdf")
+    if tool not in SEVERAL and len(uploads) != 1:
         raise ValidationError("This tool works on one PDF at a time")
     name, data = uploads[0]
 
@@ -207,6 +313,19 @@ def run_tool(
         if tool == "merge":
             parsed = _options(MergeOptions, options)
             result = pdf_tools.merge([pdf_tools.open_pdf(d, n) for n, d in uploads], **parsed.model_dump())
+        elif tool == "bates":
+            parsed = _options(BatesOptions, options)
+            result = pdf_edit.bates([pdf_tools.open_pdf(d, n) for n, d in uploads], **parsed.model_dump())
+        elif tool == "images-to-pdf":
+            result = pdf_images.from_images(uploads, **_options(FromImagesOptions, options).model_dump())
+        elif tool in ("fill-sign", "edit"):
+            pictures = [data for _, data in _read(images, pdf=False)]
+            source = pdf_tools.open_pdf(data, name)
+            if tool == "edit":
+                result = pdf_edit.add_items(source, _items(_options(ItemsOptions, options).items), pictures)
+            else:
+                parsed = _options(FillOptions, options)
+                result = pdf_edit.fill_and_sign(source, parsed.values, _items(parsed.items), pictures, lock=parsed.lock)
         elif tool == "unlock":
             result = pdf_tools.unlock(data, _options(UnlockOptions, options).password, name)
         elif tool == "watermark":
@@ -236,7 +355,7 @@ def run_tool(
         commit=True,
     )
 
-    extension = "zip" if result.media_type == pdf_tools.ZIP_TYPE else "pdf"
+    extension = EXTENSIONS[result.media_type]
     filename = f"{name}{result.suffix}.{extension}"
     headers = {
         "Content-Disposition": f"attachment; filename=\"{tool}.{extension}\"; filename*=UTF-8''{quote(filename)}",
