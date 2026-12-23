@@ -16,6 +16,7 @@ export function Layout() {
             Dashboard
           </NavLink>
           <NavLink to="/contracts/new">Upload contract</NavLink>
+          <NavLink to="/tools">PDF tools</NavLink>
           {isAtLeast('admin') && <NavLink to="/templates">Templates</NavLink>}
           {isAtLeast('reviewer') && <NavLink to="/review">Review queue</NavLink>}
         </nav>

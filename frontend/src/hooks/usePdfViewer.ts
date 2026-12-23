@@ -8,6 +8,8 @@ pdfjs.GlobalWorkerOptions.workerSrc = new URL(
   import.meta.url,
 ).toString();
 
+export { pdfjs };
+
 export interface PdfViewerState {
   canvasRef: React.RefObject<HTMLCanvasElement>;
   pageCount: number;

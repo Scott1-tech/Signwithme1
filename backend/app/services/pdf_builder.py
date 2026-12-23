@@ -16,13 +16,13 @@ import hashlib
 import io
 import logging
 from dataclasses import dataclass
-from datetime import datetime, timezone
 
 from pypdf import PdfReader, PdfWriter
 from reportlab.lib.utils import ImageReader
 from reportlab.pdfgen import canvas
 
 from app.services.geometry import BBox, rotate_for_page
+from app.services.pdf_metadata import finalise
 from app.services.validators import format_date
 
 logger = logging.getLogger(__name__)
@@ -83,15 +83,9 @@ class PdfBuilder:
             if page_sigs or page_dates:
                 page.merge_page(self._draw_page(page, page_sigs, page_dates))
 
-        writer.add_metadata(
-            {
-                "/Title": title,
-                "/Author": author,
-                "/Creator": "Contract Signing App",
-                "/Producer": "Contract Signing App v1.0",
-                "/CreationDate": datetime.now(timezone.utc).strftime("D:%Y%m%d%H%M%SZ"),
-            }
-        )
+        # The contract keeps its own title, author and creation date; the values
+        # passed in only fill gaps. See pdf_metadata for what is always updated.
+        finalise(writer, defaults={"title": title, "author": author})
 
         if owner_password:
             # Readable by anyone holding the document, but not editable without

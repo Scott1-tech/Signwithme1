@@ -74,7 +74,7 @@ npm run dev
 ### Tests
 
 ```bash
-cd backend && python -m pytest -q      # 87 tests
+cd backend && python -m pytest -q      # 158 tests
 cd frontend && npm run typecheck && npm run build
 ```
 
@@ -99,6 +99,24 @@ on every push.
    at the template's own signature coordinates.
 5. **Finalise** — signatures and dates are overlaid onto the original PDF, the
    result is hashed, and every step is in the audit log.
+
+## PDF tools
+
+**PDF tools** in the top menu (any signed-in user): merge, organize, extract,
+split, delete, rotate, crop, page numbers, header and footer, watermark,
+protect, unlock, flatten, compress and document details.
+
+* Files are processed in memory and returned; nothing is stored, and saved
+  contracts are never touched. The audit log records which tool ran, not file
+  names or options.
+* Extracting or deleting pages builds a new file, so removed pages are really
+  gone. Cropping only hides margins.
+* Unlock needs the password; it does not break protection.
+* Metadata (`pdf_metadata.py`): the original title, author, creator and
+  creation date are kept, both copies inside the file are kept in step, and the
+  modified date and producer always record the real change. Signing follows the
+  same rule.
+* Headers and watermarks use a built-in font that covers Latin letters only.
 
 ## Design notes
 
