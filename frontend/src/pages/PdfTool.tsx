@@ -9,6 +9,7 @@ import { PageOrganizer, type PlacedPage } from '../components/PageOrganizer';
 import { PagePicker } from '../components/PagePicker';
 import { PageThumb } from '../components/PageThumb';
 import { PdfViewer } from '../components/PdfViewer';
+import type { TextChanges } from '../components/TextLayer';
 import { usePdfDocument } from '../hooks/usePdfDocument';
 import { usePdfViewer } from '../hooks/usePdfViewer';
 import { TOOLS, dataUrlToBlob, formatSize, handoff, type ToolInfo } from '../tools/catalog';
@@ -68,6 +69,7 @@ function Workspace({ tool }: { tool: ToolInfo }) {
   const [placed, setPlaced] = useState<PlacedPage[]>([]);
   const [items, setItems] = useState<EditorItem[]>([]);
   const [answers, setAnswers] = useState<Record<string, string>>({});
+  const [changes, setChanges] = useState<TextChanges>({});
   const [bookmarks, setBookmarks] = useState<BookmarkRow[]>([]);
   const [image, setImage] = useState<File | null>(null);
   const [result, setResult] = useState<ToolOutput | null>(null);
@@ -92,6 +94,7 @@ function Workspace({ tool }: { tool: ToolInfo }) {
     setInfo(null);
     setItems([]);
     setAnswers({});
+    setChanges({});
     if (!file) return;
     let cancelled = false;
     toolsApi
@@ -119,7 +122,7 @@ function Workspace({ tool }: { tool: ToolInfo }) {
   }, [file, tool.id]);
 
   // A finished file no longer matches once anything behind it changes.
-  useEffect(() => setResult(null), [files, values, placed, image, items, answers, bookmarks]);
+  useEffect(() => setResult(null), [files, values, placed, image, items, answers, changes, bookmarks]);
 
   const set = (name: string, value: string | number | boolean) =>
     setValues((current) => ({ ...current, [name]: value }));
@@ -136,7 +139,7 @@ function Workspace({ tool }: { tool: ToolInfo }) {
     try {
       const useImage = tool.id === 'watermark' && values.kind === 'image';
       const { options, images } = isEditor
-        ? editorOptions(tool.id, values, items, answers)
+        ? editorOptions(tool.id, values, items, answers, changes)
         : { options: tool.id === 'bookmarks' ? { entries: bookmarks.map(({ title, page, level }) => ({ title, page, level })) } : toOptions(tool.id, values, placed), images: [] };
       setResult(await toolsApi.run(tool.id, files, options, useImage ? image : null, images));
     } catch (cause) {
@@ -147,7 +150,7 @@ function Workspace({ tool }: { tool: ToolInfo }) {
   };
 
   const locked = info?.encrypted === true && tool.id !== 'unlock';
-  const hasWork = !isEditor || items.length > 0 || Object.keys(answers).length > 0;
+  const hasWork = !isEditor || items.length > 0 || Object.keys(answers).length > 0 || Object.keys(changes).length > 0;
   const ready = several ? files.length >= SEVERAL[tool.id] : Boolean(info) && !locked && hasWork;
 
   return (
@@ -227,6 +230,8 @@ function Workspace({ tool }: { tool: ToolInfo }) {
                   onItems={setItems}
                   answers={answers}
                   onAnswers={setAnswers}
+                  changes={changes}
+                  onChanges={setChanges}
                 />
               ) : (
                 <p className="hint">Opening the pages…</p>
@@ -259,7 +264,7 @@ function Workspace({ tool }: { tool: ToolInfo }) {
 }
 
 /** Turn what is on the pages into the request: positions are already in points. */
-function editorOptions(tool: string, values: Values, items: EditorItem[], answers: Record<string, string>) {
+function editorOptions(tool: string, values: Values, items: EditorItem[], answers: Record<string, string>, changes: TextChanges) {
   const place = ({ page, x, y, w, h }: EditorItem) => ({ page, x, y, w, h });
   if (tool === 'redact') return { options: { boxes: items.map(place) }, images: [] };
   if (tool === 'create-form') {
@@ -285,7 +290,7 @@ function editorOptions(tool: string, values: Values, items: EditorItem[], answer
       bold: Boolean(item.bold),
       image: item.src ? sources.indexOf(item.src) : 0,
     }));
-  const options = tool === 'fill-sign' ? { items: list, values: answers, lock: values.lock } : { items: list };
+  const options = tool === 'fill-sign' ? { items: list, values: answers, lock: values.lock } : { items: list, changes: Object.values(changes) };
   return { options, images: sources.map(dataUrlToBlob) };
 }
 
@@ -389,7 +394,9 @@ function Options({ tool, values, set, info, image, setImage }: OptionProps) {
         </>
       );
     case 'edit':
-      return <p className="hint">Add to the page below. The text already in the document is not changed.</p>;
+      return <p className="hint">
+          Change the words in the document, or add text and pictures. The last changed date is updated, as with any edit.
+        </p>;
     case 'create-form':
       return <p className="hint">Place fields on the page below, then save. The result can be filled in here or in any PDF reader.</p>;
     case 'redact':

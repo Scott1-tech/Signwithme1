@@ -4,6 +4,7 @@ import { toolsApi, type FormField } from '../api/tools';
 import { trimPicture } from '../tools/catalog';
 import { PageEditor, measureText, type EditorItem, type Stamp } from './PageEditor';
 import { SignaturePad } from './SignaturePad';
+import { TextLayer, type TextChanges } from './TextLayer';
 
 export type EditorKind = 'fill-sign' | 'edit' | 'create-form' | 'redact';
 
@@ -16,6 +17,8 @@ interface Props {
   onItems: (items: EditorItem[]) => void;
   answers: Record<string, string>;
   onAnswers: (answers: Record<string, string>) => void;
+  changes: TextChanges;
+  onChanges: (changes: TextChanges) => void;
 }
 
 const INK = '#111827';
@@ -33,7 +36,7 @@ const STAMPS: Record<string, Stamp> = {
 
 const BUTTONS: Record<EditorKind, [string, string][]> = {
   'fill-sign': [['signature', 'Signature'], ['text', 'Text'], ['date', "Today's date"], ['check', 'Tick'], ['cross', 'Cross']],
-  edit: [['text', 'Text'], ['picture', 'Picture'], ['highlight', 'Highlight'], ['box', 'Box'], ['check', 'Tick'], ['cross', 'Cross']],
+  edit: [['text', 'Add text'], ['picture', 'Picture'], ['highlight', 'Highlight'], ['box', 'Box'], ['check', 'Tick'], ['cross', 'Cross']],
   'create-form': [['field-text', 'Text box'], ['field-multiline', 'Long text'], ['field-checkbox', 'Tick box'], ['field-dropdown', 'List']],
   redact: [['redact', 'Mark an area']],
 };
@@ -42,7 +45,7 @@ function textStamp(text: string, size: number, color: string, bold: boolean): St
   return { kind: 'text', text, size, color, bold, ...measureText(text, size, bold) };
 }
 
-export function EditorTools({ tool, file, doc, fields, items, onItems, answers, onAnswers }: Props) {
+export function EditorTools({ tool, file, doc, fields, items, onItems, answers, onAnswers, changes, onChanges }: Props) {
   const [page, setPage] = useState(1);
   const [selected, setSelected] = useState<string | null>(null);
   const [armed, setArmed] = useState<string | null>(tool === 'redact' ? 'redact' : null);
@@ -124,7 +127,9 @@ export function EditorTools({ tool, file, doc, fields, items, onItems, answers, 
             ? stamp.kind === 'text' ? 'Click where the text should go.' : 'Click the page to place it, or drag to choose the size.'
             : tool === 'fill-sign' && fields.length > 0
               ? 'Fill in the fields on the page. Add anything else with the buttons above.'
-              : 'Choose what to add. Drag things to move them.')}
+              : tool === 'edit'
+                ? 'Click any line to change its words. Use the buttons to add something new.'
+                : 'Choose what to add. Drag things to move them.')}
       </p>
       {current?.kind.startsWith('field-') && (
         <div className="field-row">
@@ -153,6 +158,8 @@ export function EditorTools({ tool, file, doc, fields, items, onItems, answers, 
         onPlaced={placed}
         layer={tool === 'fill-sign' ? (number, scale) => (
           <FieldLayer fields={fields.filter((field) => field.page === number)} scale={scale} answers={answers} onAnswers={onAnswers} />
+        ) : tool === 'edit' ? (number, scale) => (
+          <TextLayer file={file} page={number} scale={scale} changes={changes} onChanges={onChanges} onError={setMessage} />
         ) : undefined}
       />
       <input

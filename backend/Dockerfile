@@ -6,9 +6,13 @@ ENV PYTHONUNBUFFERED=1 \
 
 WORKDIR /app
 
-# reportlab and Pillow need these; curl backs the container healthcheck.
+# reportlab and Pillow need these; curl backs the container healthcheck. The
+# fonts stand in for Arial, Times, Courier, Calibri, Cambria and Verdana when a
+# changed line needs a letter its own file does not carry; tesseract reads scans.
 RUN apt-get update && apt-get install -y --no-install-recommends \
         build-essential libjpeg62-turbo-dev zlib1g-dev libfreetype6-dev curl \
+        fonts-liberation fonts-dejavu fonts-crosextra-carlito fonts-crosextra-caladea \
+        tesseract-ocr \
     && rm -rf /var/lib/apt/lists/*
 
 COPY requirements.txt .

@@ -335,3 +335,10 @@ code { font-family: ui-monospace, SFMono-Regular, Menlo, monospace; font-size: 1
 .bookmarks__add { margin-bottom: 14px; }
 .tool-options .bookmarks + .bookmarks__add { display: block; }
 .result__picture { display: block; max-width: 100%; max-height: 75vh; margin: 0 auto; box-shadow: 0 1px 6px rgba(16, 24, 40, 0.16); }
+
+/* The document's own lines: invisible until pointed at, then outlined. */
+.text-line { position: absolute; margin: 0; padding: 0; border: 0; border-radius: 1px; background: none; text-align: left; white-space: pre; cursor: text; outline: 1px solid transparent; outline-offset: 1px; }
+.text-line:hover, .text-line:focus-visible { outline-color: #8fb4ee; background: rgba(31, 111, 235, 0.08); }
+.text-line--changed { outline: 1px dashed var(--accent); }
+.text-line--open { outline: 2px solid var(--accent); z-index: 3; }
+.text-reading { position: absolute; top: 8px; left: 50%; transform: translateX(-50%); padding: 4px 12px; border-radius: 999px; background: #1f2937; color: #fff; font-size: 13px; pointer-events: none; z-index: 3; }
