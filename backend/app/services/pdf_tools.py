@@ -30,7 +30,7 @@ from reportlab.pdfbase.pdfmetrics import stringWidth
 from reportlab.pdfgen import canvas
 
 from app.core.exceptions import ValidationError
-from app.services.pdf_metadata import finalise, pdf_date_to_iso, read_info, read_xmp
+from app.services.pdf_metadata import ensure_info, finalise, pdf_date_to_iso, read_info, read_xmp
 
 logger = logging.getLogger(__name__)
 
@@ -71,7 +71,20 @@ class Source:
 # -- opening and saving ------------------------------------------------------
 
 
-def open_pdf(data: bytes, name: str = "document") -> Source:
+def _repair(data: bytes) -> bytes | None:
+    """The document rewritten by PDFium, which copes with more damage."""
+    from app.services import pdf_images  # it builds on this module
+
+    try:
+        with pdf_images.opened(data) as document:
+            buffer = io.BytesIO()
+            document.save(buffer)
+            return buffer.getvalue()
+    except Exception:  # noqa: BLE001 -- past repair, or it needs a password
+        return None
+
+
+def open_pdf(data: bytes, name: str = "document", *, repair: bool = True) -> Source:
     try:
         reader = PdfReader(io.BytesIO(data))
         if reader.is_encrypted:
@@ -80,7 +93,10 @@ def open_pdf(data: bytes, name: str = "document") -> Source:
     except ValidationError:
         raise
     except Exception as exc:  # noqa: BLE001 -- pypdf raises many types on bad input
-        raise ValidationError(f"{name} could not be read. The file may be damaged.") from exc
+        repaired = _repair(data) if repair else None
+        if repaired is None:
+            raise ValidationError(f"{name} could not be read. The file may be damaged.") from exc
+        return open_pdf(repaired, name, repair=False)
     if count == 0:
         raise ValidationError(f"{name} has no pages")
     if count > MAX_PAGES:
@@ -966,16 +982,13 @@ def compress(source: Source, level: str = "balanced") -> ToolResult:
     if level not in COMPRESSION:
         raise ValidationError("Unknown compression level")
     longest, quality = COMPRESSION[level]
-    writer = _clone(source)
-    for item in list(writer._objects):
-        if isinstance(item, StreamObject) and item.get("/Subtype") == "/Image":
-            try:
-                _shrink_image(item, longest, quality)
-            except Exception:  # noqa: BLE001 -- an image we cannot re-encode stays as it was
-                logger.info("Image left uncompressed", exc_info=True)
-    for page in writer.pages:
-        page.compress_content_streams()
-    writer.compress_identical_objects(remove_identicals=True, remove_orphans=True)
+    writer = _squeezed(source, longest, quality)
+    try:
+        ensure_info(writer)
+        writer.compress_identical_objects(remove_identicals=True, remove_orphans=True)
+    except Exception:  # noqa: BLE001 -- pypdf trips on some files' numbering, half way through
+        logger.info("Repeated objects left in", exc_info=True)
+        writer = _squeezed(source, longest, quality)
     result = _finish(writer, "-compressed")
     if len(result.data) >= len(source.data):
         return ToolResult(
@@ -985,6 +998,19 @@ def compress(source: Source, level: str = "balanced") -> ToolResult:
             notice="This file is already as small as this level can make it, so it is unchanged.",
         )
     return result
+
+
+def _squeezed(source: Source, longest: int, quality: int) -> PdfWriter:
+    writer = _clone(source)
+    for item in list(writer._objects):
+        if isinstance(item, StreamObject) and item.get("/Subtype") == "/Image":
+            try:
+                _shrink_image(item, longest, quality)
+            except Exception:  # noqa: BLE001 -- an image we cannot re-encode stays as it was
+                logger.info("Image left uncompressed", exc_info=True)
+    for page in writer.pages:
+        page.compress_content_streams()
+    return writer
 
 
 def _shrink_image(stream: StreamObject, longest: int, quality: int) -> None:

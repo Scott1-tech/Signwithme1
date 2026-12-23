@@ -17,9 +17,28 @@ import xml.etree.ElementTree as ET
 from datetime import datetime, timezone
 
 from pypdf import PdfWriter
-from pypdf.generic import NameObject, StreamObject
+from pypdf.generic import DictionaryObject, NameObject, StreamObject
 
 logger = logging.getLogger(__name__)
+
+# A zero byte separates words in a PDF, like a space. pypdf reads it as part of
+# the name before it, which made pictures vanish from files written that way.
+# Here because every path that saves a document goes through this module.
+NameObject.delimiter_pattern = re.compile(rb"[\s\x00]+|[\(\)<>\[\]{}/%]")
+_read_name = NameObject.read_from_stream
+
+
+def _read_name_and_zeros(stream, pdf):
+    name = _read_name(stream, pdf)
+    follow = stream.read(1)
+    while follow == b"\x00":
+        follow = stream.read(1)
+    if follow:
+        stream.seek(-1, 1)
+    return name
+
+
+NameObject.read_from_stream = staticmethod(_read_name_and_zeros)
 
 PRODUCER = "Contract Signing App"
 EDITABLE = ("title", "author", "subject", "keywords")
@@ -92,6 +111,12 @@ def read_xmp(document) -> bytes | None:
         return None
 
 
+def ensure_info(writer: PdfWriter) -> None:
+    """pypdf cannot save details to, or compress, a document with no /Info."""
+    if writer._info is None:
+        writer._info = writer._add_object(DictionaryObject())
+
+
 def finalise(
     writer: PdfWriter,
     *,
@@ -126,11 +151,10 @@ def finalise(
     merged.setdefault("/CreationDate", pdf_date(now))
 
     # pypdf only adds entries, so stale ones are cleared out first.
-    current = writer._info
-    if current is not None:
-        current = current.get_object()
-        for key in list(current.keys()):
-            del current[key]
+    ensure_info(writer)
+    current = writer._info.get_object()
+    for key in list(current.keys()):
+        del current[key]
     writer.add_metadata(merged)
 
     root = writer._root_object

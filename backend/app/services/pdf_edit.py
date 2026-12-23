@@ -29,7 +29,7 @@ from reportlab.pdfbase.pdfmetrics import stringWidth
 from reportlab.pdfgen import canvas
 
 from app.core.exceptions import ValidationError
-from app.services import pdf_images
+from app.services import pdf_images, pdf_scan, pdf_text
 from app.services.pdf_tools import (
     FONT,
     MAX_IMAGE_PIXELS,
@@ -151,12 +151,22 @@ def _draw_items(writer: PdfWriter, items: list[Item], images: list[bytes]) -> No
         _stamp(writer.pages[index], draw)
 
 
-def add_items(source: Source, items: list[Item], images: list[bytes]) -> ToolResult:
-    if not items:
-        raise ValidationError("Add something to the page first")
+def add_items(
+    source: Source, items: list[Item], images: list[bytes], changes: list[pdf_text.Change] | None = None
+) -> ToolResult:
+    if not items and not changes:
+        raise ValidationError("Change some text, or add something to the page first")
     writer = _clone(source)
+    # Words first: the lines were numbered before anything was added.
+    notice = None
+    if changes:
+        typed, scanned = pdf_scan.separate(changes)
+        scan = pdf_scan.prepare(source, scanned)
+        notice = pdf_text.change_text(writer, typed, scan.erase)
+        scan.draw(writer)
+        notice = " ".join(filter(None, (notice, scan.notice))) or None
     _draw_items(writer, items, images)
-    return _finish(writer, "-edited")
+    return _finish(writer, "-edited", notice)
 
 
 # -- form fields -------------------------------------------------------------
@@ -596,6 +606,8 @@ def _erase_outline(node: DictionaryObject) -> None:
     waiting = [node]
     while waiting:
         entry = waiting.pop()
+        if not isinstance(entry, DictionaryObject):
+            continue  # a link to an entry the file does not have
         for key in ("/First", "/Next"):
             if key in entry:
                 waiting.append(entry[key].get_object())
@@ -608,7 +620,9 @@ def set_bookmarks(source: Source, entries: list[tuple[str, int, int]]) -> ToolRe
     writer = _clone(source)
     root = writer._root_object
     if "/Outlines" in root:
-        _erase_outline(root["/Outlines"].get_object())
+        outline = root["/Outlines"].get_object()
+        if isinstance(outline, DictionaryObject):
+            _erase_outline(outline)
         del root["/Outlines"]
     parents: list[object] = []
     for title, page, level in entries:

@@ -21,7 +21,7 @@ from app.core.database import get_db
 from app.core.exceptions import NotFoundError, ValidationError
 from app.core.security import client_ip, get_current_user
 from app.models.user import User
-from app.services import audit, pdf_edit, pdf_images, pdf_tools
+from app.services import audit, pdf_edit, pdf_images, pdf_scan, pdf_text, pdf_tools
 
 router = APIRouter(prefix="/api/tools", tags=["tools"])
 
@@ -135,6 +135,17 @@ class ItemIn(Placed):
 
 class ItemsOptions(Options):
     items: list[ItemIn] = Field(default_factory=list, max_length=1000)
+
+
+class ChangeIn(Options):
+    page: int = Field(ge=1)
+    index: int = Field(ge=0)
+    old: str = Field(max_length=5000)
+    new: str = Field(max_length=5000)
+
+
+class EditOptions(ItemsOptions):
+    changes: list[ChangeIn] = Field(default_factory=list, max_length=2000)
 
 
 class FillOptions(ItemsOptions):
@@ -291,6 +302,18 @@ def find_text(
     return {"matches": pdf_images.find_text(pdf_tools.open_pdf(data, name), text, match_case=match_case)}
 
 
+@router.post("/text")
+def page_text(
+    file: UploadFile = File(...),
+    page: int = Form(1),
+    user: User = Depends(get_current_user),
+) -> dict:
+    """The lines of text on a page that can be changed, and where they are."""
+    [(name, data)] = _read([file])
+    lines, scan = pdf_scan.list_lines(pdf_tools.open_pdf(data, name), page)
+    return {"lines": lines, "scan": scan}
+
+
 @router.post("/{tool}")
 def run_tool(
     tool: str,
@@ -322,7 +345,9 @@ def run_tool(
             pictures = [data for _, data in _read(images, pdf=False)]
             source = pdf_tools.open_pdf(data, name)
             if tool == "edit":
-                result = pdf_edit.add_items(source, _items(_options(ItemsOptions, options).items), pictures)
+                parsed = _options(EditOptions, options)
+                changes = [pdf_text.Change(**change.model_dump()) for change in parsed.changes]
+                result = pdf_edit.add_items(source, _items(parsed.items), pictures, changes)
             else:
                 parsed = _options(FillOptions, options)
                 result = pdf_edit.fill_and_sign(source, parsed.values, _items(parsed.items), pictures, lock=parsed.lock)

@@ -10,7 +10,7 @@ export interface ToolInfo {
 
 export const TOOLS: ToolInfo[] = [
   { id: 'fill-sign', name: 'Fill & sign', summary: 'Fill in a form and add your signature', action: 'Save document', group: 'Fill, sign & edit', icon: 'M4 19c3-1 4-9 7-9 2 0 0 6 2 6s2-3 4-3 1 2 3 2M4 22h16M14 7l5-5 2 2-5 5-3 1z' },
-  { id: 'edit', name: 'Add text & pictures', summary: 'Type, highlight or place a picture', action: 'Save document', group: 'Fill, sign & edit', icon: 'M4 6V4h10v2M9 4v11M7 15h4M14 13h7v7h-7zM14 18l2-2 3 4' },
+  { id: 'edit', name: 'Edit', summary: 'Change words, add text and pictures', action: 'Save document', group: 'Fill, sign & edit', icon: 'M4 6V4h10v2M9 4v11M7 15h4M14 13h7v7h-7zM14 18l2-2 3 4' },
   { id: 'create-form', name: 'Create a form', summary: 'Add fields people can fill in', action: 'Save form', group: 'Fill, sign & edit', icon: 'M4 5h16v5H4zM7 7.5h.01M4 14h5v5H4zM5.5 16.5l1 1 1.5-2M12 16.5h8' },
   { id: 'redact', name: 'Redact', summary: 'Black out private information for good', action: 'Redact for good', group: 'Fill, sign & edit', icon: 'M5 3h14v18H5zM8 7h8M8 11h8v3H8zM8 13h8M8 12h8M8 18h5' },
   { id: 'merge', name: 'Merge', summary: 'Join several PDFs into one', action: 'Merge files', group: 'Pages', icon: 'M4 4h7v9H4zM13 11h7v9h-7zM15 4h5v4M9 20H4v-4' },

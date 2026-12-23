@@ -16,6 +16,22 @@ export interface FormField {
   max_length: number | null;
 }
 
+export interface TextLine {
+  index: number;
+  text: string;
+  x: number;
+  y: number;
+  w: number;
+  h: number;
+  baseline: number;
+  size: number;
+  angle: number;
+  family: 'serif' | 'sans' | 'mono';
+  color: string;
+  bold: boolean;
+  italic: boolean;
+}
+
 export interface PdfInfo {
   encrypted: boolean;
   page_count: number | null;
@@ -57,6 +73,13 @@ export const toolsApi = {
     form.append('file', file);
     form.append('text', text);
     return api.upload<{ matches: { page: number; x: number; y: number; w: number; h: number }[] }>('/api/tools/find', form);
+  },
+
+  text: (file: File, page: number) => {
+    const form = new FormData();
+    form.append('file', file);
+    form.append('page', String(page));
+    return api.upload<{ lines: TextLine[]; scan: boolean }>('/api/tools/text', form);
   },
 
   /** Tools answer with the finished file itself, so this bypasses the JSON client. */

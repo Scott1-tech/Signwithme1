@@ -74,7 +74,7 @@ npm run dev
 ### Tests
 
 ```bash
-cd backend && python -m pytest -q      # 194 tests
+cd backend && python -m pytest -q      # 211 tests
 cd frontend && npm run typecheck && npm run build
 ```
 
@@ -104,8 +104,8 @@ on every push.
 
 **PDF tools** in the top menu (any signed-in user), 23 tools:
 
-* **Fill, sign and edit:** fill and sign, add text and pictures, create a form,
-  redact
+* **Fill, sign and edit:** fill and sign, edit (change words, add text and
+  pictures), create a form, redact
 * **Pages:** merge, organize, extract, split, delete, rotate, crop
 * **Add to pages:** page numbers, header and footer, Bates numbers, watermark
 * **Security:** protect, unlock, flatten
@@ -120,6 +120,11 @@ on every push.
 * Redaction rebuilds each marked page as a picture and never copies the original
   page into the new file. The same words are also removed from the title, other
   properties and bookmarks, and other pages that still show them are reported.
+* Changing words (`pdf_text.py`) edits the page's own instructions, so nothing
+  outside the changed line moves. A letter the file's font does not contain comes
+  from a matching free font installed in the image.
+* On a scan (`pdf_scan.py`) the page is read with Tesseract, in English. The new
+  words are typed over the picture, and the user is told so.
 * Fill and sign places a drawn signature. It is not a certificate signature and
   is separate from the reviewed contract flow, which has its own audit trail.
 * Unlock needs the password; it does not break protection.
